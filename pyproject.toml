@@ -1,0 +1,35 @@
+[project]
+name = "ai-video-assistant"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.29",
+    "psycopg[binary,pool]>=3.1",
+    "pydantic-settings>=2.2",
+    "faster-whisper>=1.2.1",
+    "httpx>=0.28.1",
+    "fastembed>=0.9.1",
+    "weasyprint>=70.0",
+    "python-pptx>=1.0.2",
+    "matplotlib>=3.11.2",
+    "yt-dlp>=2026.10.21",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "httpx>=0.27",
+    "ruff>=0.4",
+    "streamlit>=1.66.1",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+
+[tool.setuptools]
+packages = ["app"]

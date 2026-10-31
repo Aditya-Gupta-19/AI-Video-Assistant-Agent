@@ -1,0 +1,32 @@
+# secrets
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# Python / tool caches
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.coverage
+
+# runtime data and downloaded models
+.work/
+.work_test/
+.uploads/
+/.models/
+*.log
+
+# test media (generated)
+tests/fixtures/
+
+# non-technical: AI assistant notes and tool folders, editor and OS files
+.claude/
+.qodo/
+CLAUDE.md
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

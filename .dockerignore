@@ -1,0 +1,11 @@
+.venv
+.work
+.uploads
+.git
+**/__pycache__
+.pytest_cache
+.ruff_cache
+.qodo
+.env
+.models
+.work_test

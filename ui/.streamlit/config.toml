@@ -1,0 +1,14 @@
+[server]
+headless = true
+maxUploadSize = 500          # MB; Streamlit's default is 200
+enableXsrfProtection = true
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"   # hides the three-dot menu: the page has its own Light / Dark buttons
+
+[theme]
+base = "light"            # the page switches Light / Dark itself (ui/util.py)
+primaryColor = "#2471a3"

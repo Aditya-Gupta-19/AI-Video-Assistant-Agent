@@ -1,0 +1,44 @@
+# Render Blueprint: ONE Docker web service = API + background worker (RUN_WORKER=true is baked into the image).
+# The job queue lives in an EXTERNAL Postgres with pgvector (see DATABASE_URL), so there is no Redis and no worker service.
+# Render builds the LAST stage of ./Dockerfile (prod) and sends traffic to $PORT.
+services:
+  - type: web
+    name: ai-video-assistant-api
+    runtime: docker
+    region: oregon             # cannot be changed later; pick the one closest to your database
+    plan: free                 # $0: 512 MB RAM, sleeps after 15 min idle. Keep it "free"; tests/test_f8_deploy.py checks it.
+                               # Memory fit is NOT measured. If it is killed for memory, the paid step up is "starter" ($7).
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      # --- secrets: Render asks for these once, when you create the Blueprint ---
+      - key: DATABASE_URL      # Postgres with pgvector, e.g. Supabase SESSION pooler string (port 5432), never the 6543 one
+        sync: false
+      - key: GROQ_API_KEY      # speech-to-text AND summaries. Without it, speech runs on the slow local CPU model
+        sync: false
+      - key: GEMINI_API_KEY    # optional: summary fallback
+        sync: false
+      - key: OPENROUTER_API_KEY  # optional: summary fallback
+        sync: false
+      - key: CLIENT_SALT       # random, generated once by Render; scrambles the stored IP hashes
+        generateValue: true
+      # --- behaviour ---
+      - key: TRUST_PROXY       # read the client IP from X-Forwarded-For (Render's proxy appends it)
+        value: "true"
+      # Streamlit Cloud calls this API from its own servers, so every visitor looks like ONE client.
+      # These per-client limits are therefore shared by everybody; raised from the defaults (2 / 20 / 60).
+      - key: MAX_ACTIVE_PER_CLIENT
+        value: "5"
+      - key: JOBS_PER_IP_HOUR
+        value: "60"
+      - key: ASKS_PER_IP_HOUR
+        value: "600"
+      # Free-tier guards: Groq's free Whisper allows 7,200 audio-seconds per hour, so a 60-minute video
+      # uses half of one hour's allowance instead of all of it. Fewer parallel jobs keep RAM under 512 MB.
+      - key: MAX_DURATION_MINUTES
+        value: "60"
+      - key: STT_PARALLEL
+        value: "2"
+      # No Ollama on Render, so OLLAMA_URL is left at its default and fails fast; the hosted providers above are used.
+      # CORS is not needed: Streamlit calls the API from its server, not from the browser.
