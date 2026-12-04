@@ -98,7 +98,7 @@ class FakeRouter:
     def __init__(self, answer=None, down=False):
         self.answer, self.down, self.prompts = answer, down, []
 
-    def complete(self, model, system, user):
+    def complete(self, model, system, user, task=None):
         self.prompts.append(user)
         if self.down:
             raise AllProvidersDown("down")

@@ -1,4 +1,4 @@
-"""F5 gate: verification (judging, re-query, flags), diagram cleaning, report files, partial handling.
+"""F5 gate: verification (one batched judgement, quote check, flags), diagram cleaning, report files, partial handling.
 Tests that draw or build files need Graphviz and WeasyPrint's native libraries; they run in the Docker test image."""
 import io
 import shutil
@@ -66,7 +66,7 @@ class FakeRouter:
     def __init__(self, *verdicts, down=False):
         self.verdicts, self.down, self.calls = list(verdicts), down, 0
 
-    def complete(self, model, system, user):
+    def complete(self, model, system, user, task=None):
         self.calls += 1
         if self.down:
             raise AllProvidersDown("down")
@@ -78,52 +78,59 @@ def fake_retrieve(monkeypatch):
     monkeypatch.setattr(V.qa, "retrieve", lambda job_id, claim, k=6: [{"segs": SEGS}])
 
 
-def test_supported_with_a_real_quote_is_high_confidence(monkeypatch, fake_retrieve):
-    r = FakeRouter(V.Verdict(verdict="supported", quote="decided to launch the payments feature"))
+def verdicts(*pairs):
+    return V.Verdicts(verdicts=[V.Verdict(verdict=v, quote=q) for v, q in pairs])
+
+
+def test_all_key_points_are_judged_in_one_call(monkeypatch, fake_retrieve):
+    r = FakeRouter(verdicts(("supported", "decided to launch the payments feature"),
+                            ("partial", "Sarah will prepare the migration plan")))
     monkeypatch.setattr(V, "router", r)
-    out = V.check_claim("j", "Launch on March 15")
-    assert out["confidence"] == "high" and out["t"] == 5.0 and r.calls == 1  # no re-query needed
+    out = V.verify_stage(make_ctx())
+    assert r.calls == 1
+    assert [(p["confidence"], p["t"]) for p in out["key_points"]] == [("high", 5.0), ("medium", 10.0)]
+    assert out["summary_confidence"] == "medium"
 
 
-def test_supported_without_a_checkable_quote_is_downgraded_then_requeried(monkeypatch, fake_retrieve):
-    r = FakeRouter(V.Verdict(verdict="supported", quote="they will absolutely launch it"),
-                   V.Verdict(verdict="supported", quote="Sarah will prepare the migration plan"))
-    monkeypatch.setattr(V, "router", r)
-    out = V.check_claim("j", "Sarah owns the migration plan")
-    assert r.calls == 2 and out["confidence"] == "high" and out["t"] == 10.0  # the wider re-query rescued it
+def test_supported_without_a_checkable_quote_is_downgraded(monkeypatch, fake_retrieve):
+    monkeypatch.setattr(V, "router", FakeRouter(verdicts(("supported", "they will absolutely launch it"),
+                                                         ("supported", "Sarah will prepare the migration plan"))))
+    out = V.verify_stage(make_ctx())
+    assert [p["verdict"] for p in out["key_points"]] == ["partial", "supported"]
 
 
-def test_still_unsupported_after_requery_is_flagged_low_not_removed(monkeypatch, fake_retrieve):
-    r = FakeRouter(V.Verdict(verdict="unsupported"), V.Verdict(verdict="unsupported"))
-    monkeypatch.setattr(V, "router", r)
-    out = V.check_claim("j", "The CEO resigned")
-    assert r.calls == 2 and out["confidence"] == "low" and out["text"] == "The CEO resigned"
+def test_a_cited_quote_counts_as_evidence_even_when_retrieval_misses_it(monkeypatch):
+    monkeypatch.setattr(V.qa, "retrieve", lambda job_id, claim, k=6: [])  # nothing retrieved
+    brief = {**BRIEF, "key_points": ["The budget is 1.2 million"],
+             "key_point_evidence": [[{"t": 20.0, "quote": "one point two million dollars"}]]}
+    monkeypatch.setattr(V, "router", FakeRouter(verdicts(("supported", "one point two million dollars"))))
+    out = V.verify_stage(make_ctx(brief=brief))
+    assert out["key_points"][0]["verdict"] == "supported" and out["key_points"][0]["t"] == 20.0
 
 
-def test_requery_never_makes_a_result_worse(monkeypatch, fake_retrieve):
-    good_partial = V.Verdict(verdict="partial", quote="Sarah will prepare the migration plan")
-    r = FakeRouter(good_partial, V.Verdict(verdict="unsupported"))
-    monkeypatch.setattr(V, "router", r)
-    assert V.check_claim("j", "x y z")["confidence"] == "medium"
+def test_a_claim_with_no_evidence_is_unsupported_and_one_the_model_skipped_is_unchecked(monkeypatch):
+    monkeypatch.setattr(V.qa, "retrieve", lambda job_id, claim, k=6: [{"segs": SEGS}] if "Launch" in claim else [])
+    monkeypatch.setattr(V, "router", FakeRouter(V.Verdicts(verdicts=[])))  # the model returned no verdicts
+    out = V.verify_stage(make_ctx())
+    assert [p["verdict"] for p in out["key_points"]] == ["unchecked", "unsupported"]
 
 
-def test_verify_stage_marks_unchecked_when_models_are_down_and_job_is_partial(monkeypatch, fake_retrieve):
+def test_an_unsupported_key_point_is_left_out_of_what_the_user_sees():
+    from app.qa.stages import checked_brief
+
+    verify = {"key_points": [{"text": "Launch on March 15", "verdict": "supported"},
+                             {"text": "Sarah owns the migration plan", "verdict": "unsupported"}]}
+    assert checked_brief(BRIEF, verify)["key_points"] == ["Launch on March 15"]
+    assert checked_brief(BRIEF, None) is BRIEF and checked_brief(BRIEF, VERIFY) is BRIEF  # partial is kept
+
+
+def test_verify_stage_marks_unchecked_when_models_are_down_and_job_is_not_partial(monkeypatch, fake_retrieve):
     monkeypatch.setattr(V, "router", FakeRouter(down=True))
     ctx = make_ctx()
     out = V.verify_stage(ctx)
     assert {p["confidence"] for p in out["key_points"]} == {"unverified"}
     assert out["summary_confidence"] == "unverified"
-    assert not ctx.partial and not out.get("partial") and not out.get("warnings")  # verdicts are not shown, so no effect
-
-
-def test_verify_stage_resumes_without_rechecking_saved_claims(monkeypatch, fake_retrieve):
-    ok = V.Verdict(verdict="supported", quote="decided to launch the payments feature")
-    r = FakeRouter(ok, ok)
-    monkeypatch.setattr(V, "router", r)
-    ctx = make_ctx()
-    V.verify_stage(ctx)
-    V.verify_stage(ctx)
-    assert r.calls == 2
+    assert not ctx.partial and not out.get("partial") and not out.get("warnings")  # key points stay as written
 
 
 def test_basic_mode_skips_verification(monkeypatch):

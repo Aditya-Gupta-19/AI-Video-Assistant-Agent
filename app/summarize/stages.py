@@ -11,7 +11,7 @@ import re
 from collections import Counter
 from typing import TYPE_CHECKING
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from app.config import settings
 from app.db import queue
@@ -53,6 +53,11 @@ class Condensed(BaseModel):
     summary: str
 
 
+class KeyPoint(BaseModel):
+    text: str
+    sources: list[int] = []  # numbers of the EXTRACTED items that back this point
+
+
 class Brief(BaseModel):
     """No defaults: small models skip optional fields, and a required field makes the router ask again."""
     title: str
@@ -60,9 +65,14 @@ class Brief(BaseModel):
     summary: str
     approach: list[str]  # how the video gets its message across: definitions, examples, code, ...
     flow: list[str]  # the topics in the order the video covers them
-    key_points: list[str]
+    key_points: list[KeyPoint]
     key_facts: list[str]
     decisions: list[str]  # choices, recommendations and conclusions, written from the whole video
+
+    @field_validator("key_points", mode="before")
+    @classmethod
+    def _plain_strings(cls, v):  # a model that answers with bare sentences still gives usable key points
+        return [{"text": x} if isinstance(x, str) else x for x in v] if isinstance(v, list) else v
 
 
 MAP_SYSTEM = f"""You analyse one section of a video transcript (a talk, tutorial, explainer, demo or meeting). Each line starts with its time in seconds in [brackets].
@@ -82,7 +92,7 @@ BRIEF_SYSTEM = f"""Write the final brief of a video from its section summaries a
 - summary: 3-5 sentences.
 - approach: how the video gets its message across, in your own words, 1-3 words each, up to 5, each describing something the speaker really does in this input; leave it empty if you are unsure.
 - flow: 3 to 8 steps, max 6 words each, in the order the video covers its topics, named after the real topics. Never invent a step the video does not cover.
-- key_points: up to 8; each 1-2 full sentences that state one idea and, when the video gives one, its example or use case. No recaps and no "the video explains ..." lines.
+- key_points: up to 8; each has `text` (1-2 full sentences that state one idea and, when the video gives one, its example or use case; no recaps and no "the video explains ..." lines) and `sources` (the numbers of the EXTRACTED items that support it).
 - key_facts: 4 to 10 specific facts the video states (definitions, differences, numbers, names, tools, examples), one sentence each. Never leave this empty.
 - decisions: every decision, choice, recommendation or conclusion the video reaches, one sentence each, in the form "Choose/Use X for Y because Z" when it fits. Empty only if the video truly has none.
 Use only what is in the input. {SAFETY}"""
@@ -154,7 +164,7 @@ def _map_piece(ctx: JobCtx, i: int, piece: list[dict]) -> None:
         return
     body = "\n".join(f"[{int(s['start'])}] {_safe(s['text'])}" for s in piece)
     try:
-        out = router.complete(MapOut, MAP_SYSTEM, f"<transcript>\n{body}\n</transcript>")
+        out = router.complete(MapOut, MAP_SYSTEM, f"<transcript>\n{body}\n</transcript>", task="map")
     except AllProvidersDown:
         queue.save_result(job_id, "map", {"basic": True, "start": piece[0]["start"]}, key=str(i))
         return
@@ -208,7 +218,7 @@ def _condense(summaries: list[str]) -> list[str]:
     while len(summaries) > GROUP:
         groups = [summaries[i:i + GROUP] for i in range(0, len(summaries), GROUP)]
         summaries = [router.complete(Condensed, "Merge these section summaries into one short summary. "
-                                     "Keep names, numbers and decisions.", "\n".join(f"- {s}" for s in g)).summary
+                                     "Keep names, numbers and decisions.", "\n".join(f"- {s}" for s in g), task="map").summary
                      for g in groups]
     return summaries
 
@@ -257,18 +267,23 @@ def reduce_stage(ctx: JobCtx) -> dict:
         if any(m.get("basic") for m in maps):
             raise AllProvidersDown("map pieces missing")
         summaries = _condense([m["summary"] for m in maps])
-        facts = "\n".join(f"- ({k}) {it['text']}  [\"{it['quote']}\"]" for k in KINDS for it in merged[k][:12])
+        cited = [(k, it) for k in KINDS for it in merged[k][:12]]  # numbered, so key points can point at them
+        facts = "\n".join(f"{n}. ({k}) {it['text']}  [\"{it['quote']}\"]" for n, (k, it) in enumerate(cited, 1))
         brief = router.complete(
             Brief, BRIEF_SYSTEM,
             "<transcript>\nSECTION SUMMARIES:\n" + "\n".join(f"- {_safe(s)}" for s in summaries)
-            + "\n\nEXTRACTED:\n" + _safe(facts) + "\n</transcript>")
-        points = _clean(brief.key_points, 8, min_words=3)  # small models emit junk
+            + "\n\nEXTRACTED:\n" + _safe(facts) + "\n</transcript>", task="brief")
+        kept = [kp for kp in brief.key_points if len(kp.text.split()) >= 3][:8]  # small models emit junk
+        points = [" ".join(kp.text.split()) for kp in kept]
+        # The quote-checked transcript lines each key point cites: the evidence the verify stage starts from.
+        evidence = [[{"t": cited[n - 1][1]["t"], "quote": cited[n - 1][1]["quote"]}
+                     for n in kp.sources if 0 < n <= len(cited)][:3] for kp in kept]
         flow = _clean(brief.flow, 8)
         if len(flow) < 3:  # no usable topic list: the steps the video took, in order, are the flow
             flow = _clean([a["text"] for a in merged["actions"]], 8)
         out |= {"title": brief.title, "aim": brief.aim.strip(), "summary": brief.summary,
                 "approach": _clean(brief.approach, 5), "flow": flow if len(flow) >= 3 else [],
-                "key_points": points, "keywords": [w for w, _ in kw.most_common(15)],
+                "key_points": points, "key_point_evidence": evidence, "keywords": [w for w, _ in kw.most_common(15)],
                 "facts": with_written(merged["facts"], _clean(brief.key_facts, 10, min_words=3),
                                       [*points, *sentences(brief.summary)], FACTS_MIN),
                 "decisions": with_written(merged["decisions"], _clean(brief.decisions, 8, min_words=3))}

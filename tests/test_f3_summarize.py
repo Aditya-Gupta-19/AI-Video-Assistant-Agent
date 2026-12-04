@@ -25,7 +25,7 @@ class FakeRouter:
     def __init__(self, map_out=None, fail=False):
         self.map_out, self.fail, self.calls, self.prompts = map_out, fail, [], []
 
-    def complete(self, model, system, user):
+    def complete(self, model, system, user, task=None):
         if self.fail:
             raise AllProvidersDown("down")
         self.calls.append(model)
@@ -219,7 +219,7 @@ def test_real_local_model_extracts_the_meeting(tmp_path):
 
 def test_junk_key_points_from_a_weak_model_never_reach_the_brief(tmp_path, monkeypatch):
     class Junky(FakeRouter):
-        def complete(self, model, system, user):
+        def complete(self, model, system, user, task=None):
             if model is Brief:
                 return brief(key_points=[":[", "ok", "Launch is set for March 15"])
             return super().complete(model, system, user)
@@ -242,7 +242,7 @@ def test_key_facts_are_never_empty_even_when_no_quote_matches(tmp_path, monkeypa
 
 def test_written_key_facts_come_first_then_the_quote_checked_ones(tmp_path, monkeypatch):
     class Rich(FakeRouter):
-        def complete(self, model, system, user):
+        def complete(self, model, system, user, task=None):
             if model is Brief:
                 return brief(aim="Explain the launch.", summary="S one is here. S two is here.",
                              approach=["Scenario", "Review"], flow=["Review", "Decide", "Assign"],
@@ -283,3 +283,24 @@ def test_basic_mode_still_has_key_facts(tmp_path, monkeypatch):
     ctx = ctx_with(SEGS, tmp_path)
     ctx.results["map"] = S.map_stage(ctx)
     assert S.reduce_stage(ctx)["facts"]
+
+
+def test_key_points_carry_the_quotes_of_the_items_they_cite(tmp_path, monkeypatch):
+    class Citing(FakeRouter):
+        def complete(self, model, system, user, task=None):
+            if model is Brief:
+                self.brief_prompt = user
+                return brief(key_points=[{"text": "The launch is set for March 15", "sources": [2, 99]},
+                                         "A point written as a bare sentence"])
+            return super().complete(model, system, user)
+
+    fake = Citing(GOOD)
+    monkeypatch.setattr(S, "router", fake)
+    ctx = ctx_with(SEGS, tmp_path)
+    ctx.results["map"] = S.map_stage(ctx)
+    out = S.reduce_stage(ctx)
+    assert "1. (actions)" in fake.brief_prompt and "2. (decisions)" in fake.brief_prompt  # items are numbered
+    assert out["key_points"] == ["The launch is set for March 15", "A point written as a bare sentence"]
+    first, second = out["key_point_evidence"]
+    assert [e["quote"] for e in first] == ["decided to launch the payments feature"] and first[0]["t"] is not None
+    assert second == []  # an unknown number or no sources: no evidence, verification falls back to retrieval

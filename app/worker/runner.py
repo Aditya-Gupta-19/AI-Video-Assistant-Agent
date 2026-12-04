@@ -49,6 +49,7 @@ STAGES: list[Stage] = [
     ("verify", ver.verify_stage),
     ("report", rep.report_stage),
 ]
+READY_AFTER = "verify"  # the user can read the summary and ask questions from here; the report files follow
 
 
 def run_job(job: dict, stages: list[Stage] | None = None) -> None:
@@ -74,6 +75,8 @@ def run_job(job: dict, stages: list[Stage] | None = None) -> None:
             payload = fn(ctx)
             queue.save_result(job_id, name, payload)
             ctx.results[name] = payload
+            if name == READY_AFTER:
+                queue.mark_ready(job_id)
             log.info("stage done", extra={"extra_fields": {"stage": name, "secs": round(time.monotonic() - t0, 3)}})
         queue.finish(job_id, partial=ctx.partial)
         audio.drop_source(job, ctx.results)

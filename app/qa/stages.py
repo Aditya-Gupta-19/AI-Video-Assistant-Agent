@@ -64,12 +64,11 @@ def index_stage(ctx: JobCtx) -> dict:
     vectors = list(_embedder().embed(texts))
     with get_pool().connection() as conn, conn.transaction():
         conn.execute("DELETE FROM passages WHERE job_id = %s", (ctx.job["id"],))  # re-run after a restart is safe
-        for i, (p, t, v) in enumerate(zip(passages, texts, vectors, strict=True)):
-            conn.execute(
-                "INSERT INTO passages (job_id, idx, start_s, end_s, text, segs, model, embedding) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s::vector)",
-                (ctx.job["id"], i, p[0]["start"], p[-1]["end"], t, Jsonb(p), settings.embed_model, _vec(v)),
-            )
+        conn.cursor().executemany(  # one round trip, not one per passage: the database is not on this machine
+            "INSERT INTO passages (job_id, idx, start_s, end_s, text, segs, model, embedding) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s::vector)",
+            [(ctx.job["id"], i, p[0]["start"], p[-1]["end"], t, Jsonb(p), settings.embed_model, _vec(v))
+             for i, (p, t, v) in enumerate(zip(passages, texts, vectors, strict=True))])
     return {"passages": len(passages), "model": settings.embed_model}
 
 
@@ -127,7 +126,8 @@ def answer(job_id: str, question: str) -> dict:
     if not ordered:
         return {"answer": NOT_COVERED, "supported": False, "sources": []}
     body = "\n".join(f"[{int(s['start'])}] {_safe(s['text'])}" for s in ordered)
-    out = router.complete(Answer, ASK_SYSTEM, f"<transcript>\n{body}\n</transcript>\n\nQuestion: {_safe(question)}")
+    out = router.complete(Answer, ASK_SYSTEM, f"<transcript>\n{body}\n</transcript>\n\nQuestion: {_safe(question)}",
+                          task="ask")
     sources = ground([Item(text=out.answer, quote=q) for q in out.quotes], ordered)
     if not out.answerable or not sources:  # a claim with no verifiable quote is not an answer
         return {"answer": NOT_COVERED, "supported": False, "sources": []}
@@ -138,7 +138,14 @@ def answer(job_id: str, question: str) -> dict:
     }
 
 
+def checked_brief(brief: dict, verify: dict | None) -> dict:
+    """The brief as the user sees it: key points the verify stage judged unsupported are left out."""
+    bad = {p["text"] for p in (verify or {}).get("key_points", []) if p.get("verdict") == "unsupported"}
+    return {**brief, "key_points": [k for k in brief.get("key_points", []) if k not in bad]} if bad else brief
+
+
 def result(job_id: str) -> dict:
     merged = queue.get_result(job_id, "merge") or {}
-    return {"brief": queue.get_result(job_id, "reduce"), "verify": queue.get_result(job_id, "verify"),
+    verify = queue.get_result(job_id, "verify")
+    return {"brief": checked_brief(queue.get_result(job_id, "reduce"), verify), "verify": verify,
             "transcript": merged.get("segments", [])}

@@ -251,3 +251,11 @@ def test_api_rejects_unsafe_link_immediately_with_typed_error():
         assert r.status_code == 400 and r.json()["detail"]["code"] == "link_blocked"
         assert r.json()["detail"]["next_step"]
         assert c.post("/jobs", json={"url": "http://good.test/a.mp3"}).status_code == 202
+
+
+def test_same_link_twice_reuses_the_finished_job():
+    with TestClient(app) as c:
+        first = c.post("/jobs", json={"url": "http://good.test/a.mp3"}).json()["job_id"]
+        assert "cached" not in c.post("/jobs", json={"url": "http://good.test/b.mp3"}).json()
+        queue.finish(first)
+        assert c.post("/jobs", json={"url": "http://good.test/a.mp3"}).json() == {"job_id": first, "cached": True}

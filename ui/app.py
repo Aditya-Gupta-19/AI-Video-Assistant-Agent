@@ -148,7 +148,18 @@ def chat_view(job_id: str) -> None:
         st.rerun()
 
 
-def report_button(job_id: str, kind: str, label: str) -> None:
+@st.fragment(run_every=2)
+def reports_watch(job_id: str) -> None:
+    """Shown with a result whose report files are still being built: reloads the page once they are there."""
+    r, _ = call("GET", f"/jobs/{job_id}")
+    if r and r.json()["state"] not in ACTIVE:
+        st.rerun()
+
+
+def report_button(job_id: str, kind: str, label: str, pending: bool = False) -> None:
+    if pending:  # the summary is shown as soon as it exists; the files follow a few seconds later
+        st.button(label, disabled=True, help="Being prepared", width="stretch", key=f"pending:{kind}")
+        return
     key = f"report:{job_id}:{kind}"
     if key not in st.session_state:  # fetched once: every click or tab switch reruns this script
         r, err = call("GET", f"/jobs/{job_id}/report/{kind}", timeout=120)
@@ -176,10 +187,13 @@ def result_view(job_id: str, job: dict) -> None:
 
     head, pdf, pptx = st.columns([4, 1, 1], vertical_alignment="center")
     head.header(brief["title"])
+    pending = job["state"] in ACTIVE  # ready to read, report files still being built
     with pdf:
-        report_button(job_id, "pdf", "⬇ Download PDF")
+        report_button(job_id, "pdf", "⬇ Download PDF", pending)
     with pptx:
-        report_button(job_id, "pptx", "⬇ Download PowerPoint")
+        report_button(job_id, "pptx", "⬇ Download PowerPoint", pending)
+    if pending:
+        reports_watch(job_id)
     for col, (kind, label) in zip(st.columns(4), kinds):
         col.metric(label, len(brief.get(kind, [])))
 
@@ -224,7 +238,7 @@ def progress_panel(job_id: str) -> None:
     if err:
         return show_error(err)
     job = r.json()
-    if job["state"] not in ACTIVE:
+    if job["state"] not in ACTIVE or job.get("ready"):
         st.rerun()  # whole page: show the result, the failure, and enable the sidebar button again
     tick = st.session_state["tick"] = st.session_state.get("tick", 0) + 1  # one per refresh, drives the moving text
     frac, label = progress(job)
@@ -250,12 +264,13 @@ job, job_err = None, None
 if job_id:
     resp, job_err = call("GET", f"/jobs/{job_id}")
     job = resp.json() if resp else None
-sidebar(busy=bool(job and job["state"] in ACTIVE))
+waiting = bool(job and job["state"] in ACTIVE and not job.get("ready"))  # nothing to show yet
+sidebar(busy=waiting)
 if not job_id:
     intake_view()
 elif job_err:
     show_error(job_err)
-elif job["state"] in ACTIVE:
+elif waiting:
     progress_panel(job_id)
 elif job["state"] == "failed":
     show_error((job["error"]["message"], job["error"]["next_step"]))

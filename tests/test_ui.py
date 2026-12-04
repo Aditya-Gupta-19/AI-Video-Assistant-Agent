@@ -264,3 +264,13 @@ def test_blocked_link_shows_the_servers_typed_error(run):
     at.text_input[0].set_value("http://127.0.0.1/x").run()
     next(b for b in at.button if b.label == "Analyse this link").click().run()
     assert at.error[0].value == "The link could not be fetched." and "upload the file" in at.info[0].value
+
+
+def test_ready_job_shows_the_summary_while_reports_are_still_being_built(run):
+    routes = {("GET", "/jobs/j1"): (200, {"state": "running", "stage": "report", "ready": True,
+                                          "stages_done": ["x"] * 11, "warnings": []}),
+              ("GET", "/jobs/j1/result"): (200, RESULT)}
+    at, calls = run(routes, "j1")
+    assert not at.exception and at.header[0].value == "Q3 Planning"
+    assert not at.sidebar.button[0].disabled and len(at.get("download_button")) == 0
+    assert not any("/report/" in path for _, path, _ in calls)  # files are not asked for until they exist

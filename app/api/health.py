@@ -20,6 +20,7 @@ def health() -> dict:
 def stats() -> dict:
     """Queue depth and provider counters (calls, 429s, fallbacks, circuit trips) since this process started."""
     from app.db import queue
+    from app.llm.providers import missing
     from app.obs.metrics import counters
 
-    return {"jobs": queue.stats(), "counters": dict(sorted(counters.items()))}
+    return {"jobs": queue.stats(), "counters": dict(sorted(counters.items())), "missing_models": missing}

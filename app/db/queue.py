@@ -113,6 +113,21 @@ def finished_stages(job_id: str) -> set[str]:
     return {r["stage"] for r in rows}
 
 
+def stage_warnings(job_id: str) -> dict[str, list[str]]:
+    """Finished stage -> its warnings, without loading the payloads (one of them is the whole transcript)."""
+    with get_pool().connection() as conn:
+        rows = conn.execute(
+            "SELECT stage, payload->'warnings' AS w FROM stage_results WHERE job_id=%s AND key=''", (job_id,)
+        ).fetchall()
+    return {r["stage"]: r["w"] or [] for r in rows}
+
+
+def mark_ready(job_id: str) -> None:
+    """The summary and chat are usable from here on; only the report files are still to come."""
+    with get_pool().connection() as conn:
+        conn.execute("UPDATE jobs SET ready_at = now() WHERE id=%s AND ready_at IS NULL", (job_id,))
+
+
 def count_active(client: str | None = None) -> int:
     """Jobs waiting or running, overall or for one client."""
     sql, args = "SELECT count(*) AS n FROM jobs WHERE state IN ('queued','running')", ()

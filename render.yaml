@@ -40,5 +40,5 @@ services:
         value: "60"
       - key: STT_PARALLEL
         value: "2"
-      # No Ollama on Render, so OLLAMA_URL is left at its default and fails fast; the hosted providers above are used.
+      # Ollama is never used on Render: with a hosted key set, only hosted models are in the fallback chain.
       # CORS is not needed: Streamlit calls the API from its server, not from the browser.

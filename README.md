@@ -10,7 +10,7 @@ Built with free resources only. English only. No accounts or login.
 | API + worker | FastAPI, one Docker service on Render |
 | Queue and storage | Postgres + pgvector (Supabase) |
 | Speech to text | Whisper on Groq, then local `faster-whisper` |
-| Language models | Groq, Gemini Flash, OpenRouter (free), local Ollama |
+| Language models | Groq (gpt-oss-120b, gpt-oss-20b, qwen), Gemini Flash, OpenRouter (free); Ollama for local / private mode only |
 | Embeddings | `bge-small-en-v1.5` via `fastembed` (local) |
 | Audio / download | ffmpeg, yt-dlp |
 | Reports | Graphviz, WeasyPrint, python-pptx |
@@ -84,7 +84,7 @@ flowchart TD
     G --> H["8. Map<br/>~2,500-token pieces: summary + actions, decisions,<br/>questions, key facts, keywords with verbatim quotes"]
     H --> I["9. Reduce<br/>merge, dedupe, write the final brief"]
     I --> J["10. Index<br/>local embeddings + full-text keywords"]
-    J --> K["11. Verify<br/>check claims against transcript passages"]
+    J --> K["11. Verify<br/>one call checks every key point, then the result is shown"]
     K --> L["12. Report<br/>flow diagram, one-page PDF and PPTX"]
 ```
 
@@ -125,7 +125,7 @@ flowchart LR
     end
     subgraph L["Language model"]
         direction LR
-        L1["Groq<br/>70B class"] --> L2["Gemini<br/>Flash"] --> L3["OpenRouter<br/>free model"] --> L4["Local<br/>Ollama"]
+        L1["Groq<br/>one bucket per model"] --> L2["Gemini<br/>Flash"] --> L3["OpenRouter<br/>free model"] --> L4["Wait for the limit,<br/>then basic mode"]
     end
 ```
 

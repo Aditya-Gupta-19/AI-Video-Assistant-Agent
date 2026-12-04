@@ -12,7 +12,7 @@ class Out(BaseModel):
 
 
 def router_of(*chain, sleeps=None):
-    return Router(chain=lambda: list(chain), sleep=(sleeps.append if sleeps is not None else lambda s: None))
+    return Router(chain=lambda task="brief": list(chain), sleep=(sleeps.append if sleeps is not None else lambda s: None))
 
 
 def ok(text="hi"):
@@ -113,11 +113,113 @@ def test_all_down_raises():
         router_of(("a", boom), ("b", boom)).complete(Out, "", "")
 
 
-def test_chain_skips_keyless_providers_and_ends_with_ollama(monkeypatch):
-    monkeypatch.setattr(settings, "groq_api_key", "")
-    monkeypatch.setattr(settings, "gemini_api_key", "k")
-    monkeypatch.setattr(settings, "openrouter_api_key", "")
-    assert [n for n, _ in providers.available()] == ["gemini", "ollama"]
+def keys(monkeypatch, groq="", gemini="", openrouter=""):
+    monkeypatch.setattr(settings, "groq_api_key", groq)
+    monkeypatch.setattr(settings, "gemini_api_key", gemini)
+    monkeypatch.setattr(settings, "openrouter_api_key", openrouter)
+
+
+def test_hosted_chain_skips_keyless_providers_and_never_includes_ollama(monkeypatch):
+    keys(monkeypatch, gemini="k")
+    assert [n for n, _ in providers.available()] == ["gemini"]
+
+
+def test_with_no_hosted_key_at_all_the_local_model_is_used(monkeypatch):
+    keys(monkeypatch)
+    assert [n for n, _ in providers.available()] == ["ollama"]
+
+
+def test_each_groq_model_is_its_own_entry_and_the_task_sets_the_order(monkeypatch):
+    keys(monkeypatch, groq="k")
+    monkeypatch.setattr(settings, "groq_llm_model", "big")
+    monkeypatch.setattr(settings, "groq_fast_models", ["fast1", "fast2"])
+    assert [n for n, _ in providers.available("brief")] == ["groq:big", "groq:fast1", "groq:fast2"]
+    for task in ("map", "ask", "verify"):
+        assert [n for n, _ in providers.available(task)] == ["groq:fast1", "groq:fast2", "groq:big"]
+
+
+def test_tokens_per_minute_budget_moves_calls_to_the_next_model(monkeypatch):
+    monkeypatch.setattr(settings, "llm_limits", {"groq": (0, 0, 2500)})  # each call is estimated at ~1,000 tokens
+    r = router_of(("groq:a", ok("a")), ("groq:b", ok("b")))
+    assert [r.complete(Out, "", "").answer for _ in range(4)] == ["a", "a", "b", "b"]  # one budget per model
+
+
+def test_rate_limit_closes_the_model_without_tripping_the_breaker(monkeypatch):
+    monkeypatch.setattr(settings, "breaker_failures", 1)
+    calls = []
+
+    def limited(s, u, sc):
+        calls.append(1)
+        raise providers.RateLimited("429", retry_after=30)
+
+    r = router_of(("a", limited), ("b", ok("b")))
+    assert [r.complete(Out, "", "").answer for _ in range(3)] == ["b", "b", "b"]
+    assert len(calls) == 1  # closed until its Retry-After, not hammered again
+    assert r._state["a"].open_until == 0  # a rate limit is not a failure
+
+
+def test_when_every_provider_is_only_rate_limited_it_waits_and_tries_again():
+    sleeps, state = [], {"limited": True}
+
+    def a(s, u, sc):
+        if state["limited"]:
+            raise providers.RateLimited("429", retry_after=30)
+        return '{"answer": "a"}'
+
+    def sleep(secs):
+        sleeps.append(secs)
+        state["limited"] = False
+        r._state["a"].limited_until = 0  # the wait is over
+
+    r = Router(chain=lambda task="brief": [("a", a)], sleep=sleep)
+    assert r.complete(Out, "", "").answer == "a"
+    assert len(sleeps) == 1 and 29 < sleeps[0] < 32
+
+
+def test_a_rate_limit_longer_than_the_cap_is_not_waited_out():
+    sleeps = []
+
+    def limited(s, u, sc):
+        raise providers.RateLimited("429", retry_after=3600)
+
+    with pytest.raises(AllProvidersDown):
+        router_of(("a", limited), sleeps=sleeps).complete(Out, "", "")
+    assert sleeps == []
+
+
+def test_retired_model_names_are_reported(monkeypatch):
+    import httpx
+
+    keys(monkeypatch, groq="k")
+    monkeypatch.setattr(settings, "groq_llm_model", "gone-model")
+    monkeypatch.setattr(settings, "groq_fast_models", ["fast"])
+    monkeypatch.setattr(settings, "groq_stt_models", ["whisper"])
+    body = {"data": [{"id": "fast"}, {"id": "whisper"}]}
+    monkeypatch.setattr(providers.httpx, "get",
+                        lambda url, **kw: httpx.Response(200, json=body, request=httpx.Request("GET", url)))
+    assert providers.check_models() == ["groq:gone-model"] and providers.missing == ["groq:gone-model"]
+
+    def down(url, **kw):
+        raise httpx.ConnectError("no network")
+
+    monkeypatch.setattr(providers.httpx, "get", down)
+    assert providers.check_models() == []  # an unreachable provider is not reported as a missing model
+
+
+def test_low_reasoning_effort_is_sent_only_to_models_that_take_it(monkeypatch):
+    import httpx
+
+    sent = []
+
+    def post(url, **kw):
+        sent.append(kw["json"])
+        body = {"choices": [{"message": {"content": "{}"}}]}
+        return httpx.Response(200, json=body, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(providers.httpx, "post", post)
+    providers.groq("s", "u", {}, "openai/gpt-oss-20b", "low")
+    providers.groq("s", "u", {}, "qwen/qwen3.8-27b", "low")
+    assert sent[0]["reasoning_effort"] == "low" and "reasoning_effort" not in sent[1]
 
 
 def test_hosted_provider_reply_parsing(monkeypatch):

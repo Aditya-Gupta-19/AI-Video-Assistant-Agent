@@ -148,3 +148,28 @@ def test_cancel_endpoint():
         err = c.get(f"/jobs/{job_id}").json()["error"]
         assert err["code"] == "cancelled" and "stopped" in err["message"]
         assert c.post("/jobs/nope/cancel").status_code == 404
+
+
+# ---- ready before done ------------------------------------------------------------------------------
+
+def test_result_is_usable_after_verify_while_the_report_is_still_being_built():
+    seen = {}
+
+    def report(ctx):  # runs after "verify": the page may already show the summary and take questions
+        with TestClient(app) as c:
+            seen["job"] = c.get(f"/jobs/{ctx.job['id']}").json()
+            seen["result"] = c.get(f"/jobs/{ctx.job['id']}/result").status_code
+            seen["report"] = c.get(f"/jobs/{ctx.job['id']}/report/pdf").status_code
+        return {}
+
+    def before(ctx):
+        with TestClient(app) as c:
+            seen["early"] = (c.get(f"/jobs/{ctx.job['id']}").json()["ready"],
+                             c.get(f"/jobs/{ctx.job['id']}/result").status_code)
+        return {"warnings": ["heads up"]}
+
+    queue.enqueue({})
+    run_job(queue.claim(), [("verify", before), ("report", report)])
+    assert seen["early"] == (False, 409)
+    assert seen["job"]["state"] == "running" and seen["job"]["ready"] and seen["job"]["warnings"] == ["heads up"]
+    assert seen["result"] == 200 and seen["report"] == 404  # summary yes, file not yet

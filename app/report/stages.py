@@ -9,6 +9,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from app.db.pool import get_pool
+from app.qa.stages import checked_brief
 from app.report import diagrams as dg
 from app.report.documents import build_pdf, build_pptx
 
@@ -39,7 +40,7 @@ def render_images(brief: dict) -> tuple[dict[str, bytes], list[str]]:
 
 
 def report_stage(ctx: JobCtx) -> dict:
-    brief = ctx.results["reduce"]
+    brief = checked_brief(ctx.results["reduce"], ctx.results.get("verify"))  # the same key points the app shows
     images, failed = render_images(brief)
     warnings = [f"The {n} diagram could not be created and was left out." for n in failed]
     r = assemble(brief, images, warnings)

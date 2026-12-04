@@ -2,6 +2,7 @@
 timestamps relative to the chunk. Segment = start, end, text, logprob, no_speech, compression.
 Order is Groq turbo, Groq large, local faster-whisper. Groq entries are skipped without a key."""
 import threading
+import time
 import wave
 from collections.abc import Callable
 from pathlib import Path
@@ -14,6 +15,7 @@ from app.llm.privacy import private_var
 
 GROQ_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
 LANG_CODES = {"english": "en"}  # Groq reports the language name, faster-whisper the code
+MAX_WAIT = 60  # longest Retry-After worth sleeping through before falling to the next provider
 
 
 class ProviderError(Exception):
@@ -22,14 +24,19 @@ class ProviderError(Exception):
 
 def groq(model: str, wav: Path, prompt: str) -> dict:
     try:
-        r = httpx.post(
-            GROQ_URL,
-            headers={"Authorization": f"Bearer {settings.groq_api_key}"},
-            files={"file": (wav.name, wav.read_bytes(), "audio/wav")},
-            # temperature 0 and no language: let the model say what it heard before we trust it
-            data={"model": model, "response_format": "verbose_json", "temperature": "0", "prompt": prompt},
-            timeout=120,
-        )
+        for last in (False, True):
+            r = httpx.post(
+                GROQ_URL,
+                headers={"Authorization": f"Bearer {settings.groq_api_key}"},
+                files={"file": (wav.name, wav.read_bytes(), "audio/wav")},
+                # temperature 0 and no language: let the model say what it heard before we trust it
+                data={"model": model, "response_format": "verbose_json", "temperature": "0", "prompt": prompt},
+                timeout=120,
+            )
+            wait = float(r.headers.get("retry-after") or 0)
+            if last or r.status_code != 429 or not 0 < wait <= MAX_WAIT:
+                break
+            time.sleep(wait)  # a short rate limit: waiting beats the far slower provider that comes next
         r.raise_for_status()
         body = r.json()
         segs = [{"start": s["start"], "end": s["end"], "text": s["text"].strip(), "logprob": s["avg_logprob"],

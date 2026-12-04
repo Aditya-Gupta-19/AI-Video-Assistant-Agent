@@ -146,7 +146,8 @@ def test_dedupe_only_applies_to_usable_finished_jobs(client, monkeypatch, setup)
 def test_private_mode_never_offers_a_hosted_provider(monkeypatch):
     for key in ("groq_api_key", "gemini_api_key", "openrouter_api_key"):
         monkeypatch.setattr(settings, key, "k")
-    assert [n for n, _ in llm.available()][:3] == ["groq", "gemini", "openrouter"]
+    names = [n for n, _ in llm.available()]
+    assert names[0].startswith("groq:") and names[-2:] == ["gemini", "openrouter"] and "ollama" not in names
     token = private_var.set(True)
     try:
         assert [n for n, _ in llm.available()] == ["ollama"] and [n for n, _ in stt.chain()] == ["local"]
@@ -351,7 +352,7 @@ def test_a_provider_that_recovers_is_used_again_after_the_breaker_cools_down(mon
     class Out(BaseModel):
         x: str
 
-    r = Router(chain=lambda: [("a", flaky), ("b", lambda s, u, sc: '{"x": "b"}')])
+    r = Router(chain=lambda task="brief": [("a", flaky), ("b", lambda s, u, sc: '{"x": "b"}')])
     assert r.complete(Out, "", "").x == "b"
     state["up"] = True
     assert r.complete(Out, "", "").x == "ok"

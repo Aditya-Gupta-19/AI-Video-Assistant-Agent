@@ -18,15 +18,19 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     openrouter_api_key: str = ""
     # Model names and limits live here, not in code: free tiers change and sources disagree.
-    groq_llm_model: str = "llama-3.3-70b-versatile"
+    groq_llm_model: str = "openai/gpt-oss-120b"  # writes the brief: short input, the text the user reads
+    # Bulk extraction, verification and chat. Groq meters every model separately, so each is its own token bucket.
+    groq_fast_models: list[str] = ["openai/gpt-oss-20b", "qwen/qwen3.8-27b"]
+    groq_reasoning_effort: str = "low"  # for gpt-oss models on the fast tasks; "" = provider default
     gemini_model: str = "gemini-2.5-flash"
     openrouter_model: str = "meta-llama/llama-3.3-70b-instruct:free"
     ollama_url: str = "http://localhost:11434"
     ollama_model: str = "llama3.2"
     llm_parallel: int = 2
-    # provider -> (requests per minute, requests per day); 0 = unlimited
-    llm_limits: dict[str, tuple[int, int]] = {
-        "groq": (30, 1000), "gemini": (10, 250), "openrouter": (15, 50), "ollama": (0, 0)}
+    # provider -> (requests per minute, requests per day[, tokens per minute]); 0 = unlimited.
+    # Groq's limits apply per model. 8,000 tokens/min was read from its response headers on 2026-11-11.
+    llm_limits: dict[str, tuple[int, ...]] = {
+        "groq": (30, 1000, 8000), "gemini": (10, 250), "openrouter": (15, 50), "ollama": (0, 0)}
     breaker_failures: int = 3  # consecutive failures that open a provider's circuit
     breaker_seconds: int = 60
     embed_model: str = "BAAI/bge-small-en-v1.5"  # 384 dims; the passages table is fixed to that size

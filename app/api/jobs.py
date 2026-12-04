@@ -36,6 +36,12 @@ def create_job(body: JobCreate, request: Request) -> dict:
             check_url(body.url)  # fail fast; the intake stage checks again before fetching
         except PipelineError as e:
             raise _typed(400, e.code) from None
+        # The same link analysed recently: reuse that result (uploads do the same by file content).
+        content_hash = f"{RESULT_FORMAT}:url:{hashlib.sha256(body.url.strip().encode()).hexdigest()}"
+        existing = queue.find_done(content_hash)
+        if existing:
+            return {"job_id": existing, "cached": True}
+        return {"job_id": queue.enqueue(body.model_dump(), content_hash=content_hash, client=client)}
     return {"job_id": queue.enqueue(body.model_dump(), client=client)}
 
 
@@ -82,9 +88,10 @@ def read_job(job_id: str) -> dict:
     if job is None:
         raise HTTPException(404, "job not found")
     out = {k: job[k] for k in ("id", "state", "stage", "partial", "created_at", "updated_at")}
-    done = sorted(queue.finished_stages(job_id))
-    out["stages_done"] = done
-    out["warnings"] = [w for st in done for w in (queue.get_result(job_id, st) or {}).get("warnings", [])]
+    warnings = queue.stage_warnings(job_id)
+    out["stages_done"] = sorted(warnings)
+    out["warnings"] = [w for st in sorted(warnings) for w in warnings[st]]
+    out["ready"] = _usable(job)  # summary and chat can be shown, even if the report files are still being built
     if job["state"] == "failed":
         out["error"] = {
             "code": job["error_code"],
@@ -105,11 +112,15 @@ class Ask(BaseModel):
     question: str = Field(min_length=3, max_length=500)
 
 
+def _usable(job: dict) -> bool:
+    return job["state"] in ("done", "done_partial") or (job["state"] == "running" and job["ready_at"] is not None)
+
+
 def _finished(job_id: str) -> None:
     job = queue.get_job(job_id)
     if job is None:
         raise HTTPException(404, "job not found")
-    if job["state"] not in ("done", "done_partial"):
+    if not _usable(job):
         raise HTTPException(409, "job is not finished yet")
 
 

@@ -99,9 +99,7 @@ def _channel_filter(path: Path, a: int, channels: int, notes: list[str]) -> str 
         return None
     if channels != 2:
         return None
-    left = ff.mean_db(path, a, "pan=mono|c0=c0")
-    right = ff.mean_db(path, a, "pan=mono|c0=c1")
-    mix = ff.mean_db(path, a, "pan=mono|c0=0.5*c0+0.5*c1")
+    left, right, mix = ff.levels(path, a)
     loud, quiet = max(left, right), min(left, right)
     if mix < loud - CANCEL_DB or quiet < loud - DEAD_CHANNEL_DB:
         side = 0 if left >= right else 1
@@ -138,17 +136,18 @@ def ensure_wav(ctx: JobCtx) -> Path:
 
 
 def normalize(ctx: JobCtx) -> dict:
-    wav = ensure_wav(ctx)
+    wav, p = ctx.workdir / "audio.wav", ctx.results["probe"]
+    heard = ff.to_wav(source(ctx), p["audio_index"], p["pan"], wav)  # converts and measures in one decode
     seconds = ff.wav_seconds(wav)
     _check_length(seconds)
     notes: list[str] = []
     declared = ctx.results["probe"]["declared_seconds"]
     if declared and seconds < declared * 0.97:
         notes.append(f"File looks truncated: processed {seconds / 60:.1f} of {declared / 60:.1f} minutes")
-    if ff.mean_db(wav, 0) < SILENT_DB:
+    if heard["mean_db"] < SILENT_DB:
         raise PipelineError(ErrorCode.NO_SPEECH, "audio is silent")
     # ponytail: music-only audio passes here; Silero VAD / Whisper no-speech catches it in transcription.
-    return {"seconds": seconds, "warnings": notes}
+    return {"seconds": seconds, "silences": heard["silences"], "warnings": notes}
 
 
 def plan_chunks(duration: float, quiet: list[tuple[float, float]], target: int, overlap: int) -> list[dict]:
@@ -166,7 +165,7 @@ def plan_chunks(duration: float, quiet: list[tuple[float, float]], target: int, 
 
 
 def chunk(ctx: JobCtx) -> dict:
-    wav = ensure_wav(ctx)
-    seconds = ctx.results["normalize"]["seconds"]
-    chunks = plan_chunks(seconds, ff.silences(wav, seconds), settings.chunk_seconds, settings.chunk_overlap_seconds)
-    return {"chunks": chunks}
+    norm = ctx.results["normalize"]
+    seconds = norm["seconds"]
+    quiet = norm["silences"] if "silences" in norm else ff.silences(ensure_wav(ctx), seconds)  # found while converting
+    return {"chunks": plan_chunks(seconds, quiet, settings.chunk_seconds, settings.chunk_overlap_seconds)}
