@@ -10,6 +10,7 @@ class ErrorCode(str, Enum):
     TOO_LARGE = "too_large"
     UNSUPPORTED_MEDIA = "unsupported_media"
     RATE_LIMITED = "rate_limited"
+    MEDIA_ALLOWANCE = "media_allowance"
     ALL_PROVIDERS_DOWN = "all_providers_down"
     INTERNAL = "internal_error"
 
@@ -36,6 +37,10 @@ MESSAGES: dict[ErrorCode, tuple[str, str]] = {
         "Upload a common format such as MP4, MOV, MKV, MP3 or WAV.",
     ),
     ErrorCode.RATE_LIMITED: ("Too many requests right now.", "Wait a few minutes and try again."),
+    ErrorCode.MEDIA_ALLOWANCE: (
+        "This recording would exceed your monthly processing allowance.",
+        "Try a shorter recording or use an existing source.",
+    ),
     ErrorCode.ALL_PROVIDERS_DOWN: (
         "All AI providers are unavailable at the moment.",
         "Try again later; finished work is kept.",

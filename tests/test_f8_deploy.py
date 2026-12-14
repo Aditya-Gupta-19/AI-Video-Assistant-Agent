@@ -1,7 +1,7 @@
 """F8: the Render deployment files agree with each other and with the code.
 The Docker image itself is exercised separately (see the build/run steps), not here."""
+import json
 import re
-import tomllib
 from pathlib import Path
 
 import pytest
@@ -54,28 +54,40 @@ def test_env_values_load_into_settings(service, monkeypatch):
             assert isinstance(var["value"], str), f"{var['key']}: Render env values are strings, quote it"
             monkeypatch.setenv(var["key"], var["value"])
     s = Settings()
-    assert s.trust_proxy is True
-    assert s.max_active_per_client == 5 and s.jobs_per_ip_hour == 60 and s.asks_per_ip_hour == 600
+    assert s.run_worker and not s.workspace_local_uploads
+    assert s.max_active_per_client == 2 and s.max_queue == 25
 
 
 def test_dockerfile_last_stage_is_prod_and_honours_port():
     text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-    stages = re.findall(r"^FROM .* AS (\w+)", text, re.M)
+    stages = re.findall(r"^FROM .* AS (\w+)", text, re.MULTILINE)
     assert stages[-1] == "prod", "Render builds the last stage and cannot pick a target"
-    cmd = re.findall(r"^CMD (.*)$", text, re.M)[-1]
+    cmd = re.findall(r"^CMD (.*)$", text, re.MULTILINE)[-1]
     assert "${PORT}" in cmd and "8000" not in cmd
     assert "RUN_WORKER=true" in text  # the single-service setup depends on it
 
 
-def test_streamlit_cloud_config_matches_the_docker_copy():
-    """Community Cloud reads only the repo-root file; the Docker image reads ui/.streamlit."""
-    root = tomllib.loads((ROOT / ".streamlit" / "config.toml").read_text(encoding="utf-8"))
-    ui = tomllib.loads((ROOT / "ui" / ".streamlit" / "config.toml").read_text(encoding="utf-8"))
-    assert root == ui and root["server"]["maxUploadSize"] == 500
+def test_vercel_serves_vite_static_output_and_render_requests_clerk_origins(service):
+    frontend = json.loads((ROOT / "web" / "vercel.json").read_text(encoding="utf-8"))
+    assert frontend["framework"] == "vite" and frontend["outputDirectory"] == "dist"
+    config = {var["key"]: var for var in service["envVars"]}
+    for key in ("CLERK_ISSUER", "CORS_ORIGINS", "CLERK_AUTHORIZED_PARTIES"):
+        assert config[key]["sync"] is False
+    local = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    assert set(local["services"]) == {"api", "db"}
+    assert local["services"]["api"]["environment"]["WORKSPACE_LOCAL_UPLOADS"] == "true"
+
+
+def test_only_authenticated_workspace_routes_are_served():
+    client = TestClient(app)
+    assert client.post("/jobs", json={}).status_code == 404
+    assert client.get("/stats").status_code == 404
+    assert client.get("/v1/conversations").status_code == 401
+    assert client.get("/v1/operations/overview").status_code == 401
 
 
 def test_build_inputs_are_present_and_secrets_ignored():
     assert (ROOT / "uv.lock").is_file()  # the Dockerfile copies it
-    assert "streamlit==" in (ROOT / "ui" / "requirements.txt").read_text()  # Community Cloud installs from here
+    assert (ROOT / "web" / "package-lock.json").is_file()
     ignored = (ROOT / ".gitignore").read_text()
-    assert ".env" in ignored and ".streamlit/secrets.toml" in ignored
+    assert ".env" in ignored and ".env.*" in ignored

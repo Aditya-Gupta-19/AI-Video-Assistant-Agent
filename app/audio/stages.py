@@ -4,14 +4,16 @@ Stage results are data only. Files live in the job's workdir, which is wiped whe
 so a resumed job rebuilds them with `ensure_wav` instead of trusting a path from a saved result."""
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+import httpx
 
 from app.audio import ff
 from app.config import settings
 from app.errors import ErrorCode, PipelineError
-from app.ingest.fetch import fetch_url
-from app.ingest.urlsafe import check_url
+from app.ingest import object_store, workspace_links
 
 if TYPE_CHECKING:
     from app.worker.runner import JobCtx
@@ -30,13 +32,38 @@ def _download(ctx: JobCtx) -> dict:
     # One file name per job, so a retry overwrites a half-finished download instead of leaving it behind.
     dest = upload_path(f"dl-{ctx.job['id']}")
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
-    meta = fetch_url(ctx.job["params"]["url"], dest, settings.max_upload_mb * 1024 * 1024,
-                     settings.max_duration_minutes)
-    return {"upload_id": dest.name, **meta}
+    direct = ctx.job["params"].get("workspace_direct_url")
+    if direct:
+        pending = dest.with_suffix(".part")
+        pending.unlink(missing_ok=True)
+        try:
+            with workspace_links.client() as http:
+                workspace_links.download_media(
+                    http, direct, pending, settings.max_upload_mb * 1024**2,
+                    settings.workspace_direct_origins,
+                )
+            with pending.open("rb") as file:
+                digest = hashlib.file_digest(file, "sha256").hexdigest()
+            previous = ctx.results.get("fetch", {}).get("sha256")
+            if previous and previous != digest:
+                raise workspace_links.ImportRejected("This link changed after it was admitted.")
+            pending.replace(dest)
+            return {"upload_id": dest.name, "sha256": digest}
+        except (workspace_links.ImportRejected, httpx.HTTPError):
+            raise PipelineError(ErrorCode.LINK_BLOCKED, "workspace source could not be imported") from None
+        finally:
+            pending.unlink(missing_ok=True)
+    raise PipelineError(ErrorCode.UNSUPPORTED_MEDIA, "missing authorized media source")
 
 
 def intake(ctx: JobCtx) -> dict:
     params = ctx.job["params"]
+    if params.get("object_key"):
+        if not 0 < params["object_size"] <= settings.max_upload_mb * 1024 * 1024:
+            raise PipelineError(ErrorCode.TOO_LARGE)
+        return {"bytes": params["object_size"]}
+    if params.get("workspace_direct_url"):
+        return {}
     if params.get("upload_id"):
         path = upload_path(params["upload_id"])
         if not path.is_file():
@@ -44,26 +71,33 @@ def intake(ctx: JobCtx) -> dict:
         if path.stat().st_size > settings.max_upload_mb * 1024 * 1024:
             raise PipelineError(ErrorCode.TOO_LARGE)
         return {"bytes": path.stat().st_size}
-    if params.get("url"):
-        check_url(params["url"])  # refuse unsafe links before any network call
-        return {}
     raise PipelineError(ErrorCode.UNSUPPORTED_MEDIA, "no input")
 
 
 def fetch(ctx: JobCtx) -> dict:
-    return {} if ctx.job["params"].get("upload_id") else _download(ctx)
+    params = ctx.job["params"]
+    return {} if params.get("upload_id") or params.get("object_key") else _download(ctx)
 
 
 def source(ctx: JobCtx) -> Path:
     """The media file for this job. After a restart wiped the disk a link is simply downloaded again."""
+    params = ctx.job["params"]
+    if params.get("object_key"):
+        path = ctx.workdir / "stored-media"
+        if not path.is_file():
+            object_store.store().download(params["object_key"], path, settings.max_upload_mb * 1024**2,
+                                          params["object_size"])
+        return path
     uid = ctx.job["params"].get("upload_id") or ctx.results["fetch"]["upload_id"]
     path = upload_path(uid)
-    if not path.exists() and ctx.job["params"].get("url"):
+    if not path.exists() and params.get("workspace_direct_url"):
         _download(ctx)
     return path
 
 
 def drop_source(job: dict, results: dict) -> None:
+    if job["params"].get("object_key"):
+        return  # only the workspace janitor cleans the durable object
     uid = job["params"].get("upload_id") or results.get("fetch", {}).get("upload_id") or f"dl-{job['id']}"
     upload_path(uid).unlink(missing_ok=True)
 

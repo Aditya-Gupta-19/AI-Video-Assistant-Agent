@@ -2,10 +2,35 @@
 .env
 .env.*
 !.env.example
-.streamlit/secrets.toml
+.envrc
+.envrc.local
+.netrc
+.npmrc
+.pypirc
+.secrets/
+secrets/
+credentials.json
+service-account*.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.tfstate*
+/.aws/
+.vercel/
+.render/
+
+# Private project notes, diagrams, and agent material
+/project-system/
+/reconstruct/
+/AGENTS.md
+/.agents/
+/.codex/
 
 # Python / tool caches
 .venv/
+node_modules/
+web/dist/
 __pycache__/
 *.pyc
 .pytest_cache/

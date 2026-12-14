@@ -16,12 +16,12 @@ def _run(cmd: list[str], timeout: int = 900) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, check=False, capture_output=True, text=True, errors="replace", timeout=timeout)
 
 
-def probe(path: Path) -> dict:
+def probe(path: Path, timeout: int = 900) -> dict:
     cmd = ["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-print_format", "json",
            "-show_format", "-show_streams"]
-    p = _run([*cmd, str(path)])
+    p = _run([*cmd, str(path)], timeout=timeout)
     if p.returncode != 0:  # truncated files: one lenient retry
-        p = _run([*cmd, "-err_detect", "ignore_err", str(path)])
+        p = _run([*cmd, "-err_detect", "ignore_err", str(path)], timeout=timeout)
     if p.returncode != 0:
         raise PipelineError(ErrorCode.UNSUPPORTED_MEDIA, p.stderr[-300:])
     return json.loads(p.stdout)
@@ -84,3 +84,12 @@ def silences(wav: Path, duration: float) -> list[tuple[float, float]]:
 def cut(wav: Path, start: float, end: float, out: Path) -> None:
     _run(["ffmpeg", *SAFE, "-y", "-ss", f"{start:.3f}", "-to", f"{end:.3f}", "-i", str(wav),
           "-c:a", "pcm_s16le", str(out)])
+
+
+def excerpt(src: Path, audio_index: int, seconds: int, out: Path) -> bool:
+    process = _run(
+        ["ffmpeg", *SAFE, "-y", "-i", str(src), "-map", f"0:a:{audio_index}", "-vn",
+         "-t", str(seconds), "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(out)],
+        timeout=8,
+    )
+    return process.returncode == 0 and out.is_file() and out.stat().st_size > 32000

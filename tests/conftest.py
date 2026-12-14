@@ -1,6 +1,5 @@
 import pytest
 
-from app.api import limits
 from app.config import settings
 from app.db.migrate import migrate
 from app.db.pool import close_pool, get_pool
@@ -16,7 +15,6 @@ def _db():
 @pytest.fixture(autouse=True)
 def clean(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "work_dir", tmp_path / "work")
-    limits.reset()
     with get_pool().connection() as conn:
         conn.execute("TRUNCATE jobs CASCADE")
     yield

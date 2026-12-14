@@ -1,11 +1,8 @@
 """F0 gate: restart-safe runner, exclusive claiming, temp dir cleanup, typed failures, API."""
 from concurrent.futures import ThreadPoolExecutor
 
-from fastapi.testclient import TestClient
-
 from app.db import queue
 from app.errors import ErrorCode, PipelineError
-from app.main import app
 from app.worker.runner import run_job
 from tests.conftest import expire_lease
 
@@ -101,17 +98,6 @@ def test_partial_flag_gives_done_partial():
     assert queue.get_job(job_id)["state"] == "done_partial"
 
 
-def test_api_create_and_read_job():
-    with TestClient(app) as c:
-        assert c.get("/health").json() == {"status": "ok"}
-        r = c.post("/jobs", json={})
-        assert r.status_code == 202
-        job_id = r.json()["job_id"]
-        body = c.get(f"/jobs/{job_id}").json()
-        assert body["state"] == "queued" and body["stages_done"] == []
-        assert c.get("/jobs/nope").status_code == 404
-
-
 # ---- Stop ------------------------------------------------------------------------------------------
 
 def test_cancel_stops_a_waiting_job_once_and_nothing_overwrites_it():
@@ -140,36 +126,4 @@ def test_a_job_stopped_while_a_stage_runs_starts_no_further_stage():
     assert calls == ["a"] and queue.get_job(job_id)["error_code"] == "cancelled"
 
 
-def test_cancel_endpoint():
-    with TestClient(app) as c:
-        job_id = c.post("/jobs", json={}).json()["job_id"]
-        assert c.post(f"/jobs/{job_id}/cancel").json() == {"stopped": True}
-        assert c.post(f"/jobs/{job_id}/cancel").json() == {"stopped": False}
-        err = c.get(f"/jobs/{job_id}").json()["error"]
-        assert err["code"] == "cancelled" and "stopped" in err["message"]
-        assert c.post("/jobs/nope/cancel").status_code == 404
-
-
 # ---- ready before done ------------------------------------------------------------------------------
-
-def test_result_is_usable_after_verify_while_the_report_is_still_being_built():
-    seen = {}
-
-    def report(ctx):  # runs after "verify": the page may already show the summary and take questions
-        with TestClient(app) as c:
-            seen["job"] = c.get(f"/jobs/{ctx.job['id']}").json()
-            seen["result"] = c.get(f"/jobs/{ctx.job['id']}/result").status_code
-            seen["report"] = c.get(f"/jobs/{ctx.job['id']}/report/pdf").status_code
-        return {}
-
-    def before(ctx):
-        with TestClient(app) as c:
-            seen["early"] = (c.get(f"/jobs/{ctx.job['id']}").json()["ready"],
-                             c.get(f"/jobs/{ctx.job['id']}/result").status_code)
-        return {"warnings": ["heads up"]}
-
-    queue.enqueue({})
-    run_job(queue.claim(), [("verify", before), ("report", report)])
-    assert seen["early"] == (False, 409)
-    assert seen["job"]["state"] == "running" and seen["job"]["ready"] and seen["job"]["warnings"] == ["heads up"]
-    assert seen["result"] == 200 and seen["report"] == 404  # summary yes, file not yet

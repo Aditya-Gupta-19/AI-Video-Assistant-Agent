@@ -19,7 +19,7 @@ def enqueue(params: dict, content_hash: str | None = None, client: str | None = 
     return job_id
 
 
-def claim() -> dict | None:
+def claim(*, workspace_only: bool = False) -> dict | None:
     """Take the oldest queued job, or a running job whose lease expired. None if nothing to do."""
     with get_pool().connection() as conn:
         # Jobs that already used all attempts are failed here instead of being retried forever.
@@ -34,10 +34,12 @@ def claim() -> dict | None:
             "UPDATE jobs SET state='running', attempts=attempts+1, updated_at=now(), "
             "locked_until = now() + make_interval(secs => %(lease)s) "
             "WHERE id = (SELECT id FROM jobs "
-            "            WHERE state='queued' OR (state='running' AND locked_until < now()) "
+            "            WHERE (state='queued' OR (state='running' AND locked_until < now())) "
+            "            AND (NOT %(workspace_only)s OR EXISTS "
+            "                 (SELECT 1 FROM recording_sources s WHERE s.job_id=jobs.id)) "
             "            ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) "
             "RETURNING *",
-            {"lease": settings.lease_seconds},
+            {"lease": settings.lease_seconds, "workspace_only": workspace_only},
         ).fetchone()
 
 
@@ -122,35 +124,12 @@ def stage_warnings(job_id: str) -> dict[str, list[str]]:
     return {r["stage"]: r["w"] or [] for r in rows}
 
 
-def mark_ready(job_id: str) -> None:
-    """The summary and chat are usable from here on; only the report files are still to come."""
-    with get_pool().connection() as conn:
-        conn.execute("UPDATE jobs SET ready_at = now() WHERE id=%s AND ready_at IS NULL", (job_id,))
 
 
-def count_active(client: str | None = None) -> int:
-    """Jobs waiting or running, overall or for one client."""
-    sql, args = "SELECT count(*) AS n FROM jobs WHERE state IN ('queued','running')", ()
-    if client:
-        sql, args = sql + " AND client = %s", (client,)
-    with get_pool().connection() as conn:
-        return conn.execute(sql, args).fetchone()["n"]
 
 
-def count_recent(hours: int = 24) -> int:
-    with get_pool().connection() as conn:
-        return conn.execute(
-            "SELECT count(*) AS n FROM jobs WHERE created_at > now() - make_interval(hours => %s)", (hours,)
-        ).fetchone()["n"]
 
 
-def find_done(content_hash: str) -> str | None:
-    """A finished, unexpired job for the same file content, so identical uploads are not analysed twice."""
-    with get_pool().connection() as conn:
-        row = conn.execute(
-            "SELECT id FROM jobs WHERE content_hash=%s AND state IN ('done','done_partial') AND expires_at > now() "
-            "ORDER BY created_at DESC LIMIT 1", (content_hash,)).fetchone()
-    return row["id"] if row else None
 
 
 def purge_expired() -> int:
@@ -159,9 +138,3 @@ def purge_expired() -> int:
         return conn.execute(
             "DELETE FROM jobs WHERE expires_at < now() AND (state <> 'running' OR locked_until < now())"
         ).rowcount
-
-
-def stats() -> dict:
-    with get_pool().connection() as conn:
-        rows = conn.execute("SELECT state, count(*) AS n FROM jobs GROUP BY state").fetchall()
-    return {r["state"]: r["n"] for r in rows}

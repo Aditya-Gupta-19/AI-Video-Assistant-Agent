@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings
 
 
@@ -34,15 +35,28 @@ class Settings(BaseSettings):
     breaker_failures: int = 3  # consecutive failures that open a provider's circuit
     breaker_seconds: int = 60
     embed_model: str = "BAAI/bge-small-en-v1.5"  # 384 dims; the passages table is fixed to that size
-    # Abuse guards (there is no login, so these are the only brakes)
-    jobs_per_ip_hour: int = 20
-    asks_per_ip_hour: int = 60
     max_active_per_client: int = 2
-    max_queue: int = 50
-    daily_job_budget: int = 300  # new jobs in any rolling 24 h
-    trust_proxy: bool = False  # true only behind a proxy that appends X-Forwarded-For (Render)
-    client_salt: str = "change-me"
-    cors_origins: list[str] = ["http://localhost:8501"]  # the Streamlit app
+    max_queue: int = Field(default=50, ge=1)
+    cors_origins: list[str] = ["http://localhost:5173"]
+    clerk_issuer: str = ""
+    clerk_authorized_parties: list[str] = []
+    clerk_audience: str = ""
+    workspace_operator_subjects: list[str] = []
+    workspace_local_uploads: bool = False  # enable only with an API/worker sharing a local volume
+    workspace_s3_bucket: str = ""
+    workspace_s3_endpoint: str = ""
+    workspace_s3_region: str = "us-east-1"
+    workspace_s3_path_style: bool = False
+    workspace_direct_origins: list[str] = []
+    workspace_twitch_download_origins: list[str] = ["https://production.assets.clips.twitchcdn.net"]
+    workspace_import_redirect: str = ""
+    workspace_google_client_id: str = ""
+    workspace_google_client_secret: str = ""
+    workspace_twitch_client_id: str = ""
+    workspace_twitch_client_secret: str = ""
+    workspace_chat_model: bool = False
+    workspace_learning_model: bool = False
+    workspace_monthly_media_seconds: int = Field(default=0, ge=0)
     run_worker: bool = False  # true: the API process also runs the job worker (the one-service setup)
     janitor_minutes: int = 10
     model_dir: Path = Path("./.models")  # downloaded Whisper / embedding models; baked into the Docker image

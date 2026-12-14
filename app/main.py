@@ -5,11 +5,20 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import health, jobs
+from app.api import (
+    conversation_events,
+    conversations,
+    health,
+    learning,
+    link_imports,
+    operations,
+    recording_uploads,
+    recordings,
+    workspace_chat,
+)
 from app.config import settings
 from app.db.migrate import migrate
 from app.db.pool import close_pool
-from app.llm import providers
 from app.obs.logging import setup_logging
 from app.qa.stages import _embedder
 from app.worker.loop import run_forever
@@ -19,11 +28,7 @@ def _startup_checks() -> None:
     """Off the request path, so a slow provider never delays startup."""
     log = logging.getLogger(__name__)
     try:
-        for name in providers.check_models():  # a retired model name fails every call; say so loudly, once
-            log.error("configured model does not exist at the provider; fix the model name in the settings",
-                      extra={"extra_fields": {"model": name}})
-        if settings.run_worker:
-            _embedder()  # ~6 s to load: pay it now, not in the first job or the first question
+        _embedder()  # Warm the embedding model without blocking HTTP startup.
     except Exception:
         log.exception("startup checks failed")
 
@@ -34,8 +39,8 @@ async def lifespan(app: FastAPI):
     migrate()
     stop = threading.Event()
     worker = None
-    threading.Thread(target=_startup_checks, name="startup-checks", daemon=True).start()
     if settings.run_worker:  # one service: the API process also works through the job queue
+        threading.Thread(target=_startup_checks, name="startup-checks", daemon=True).start()
         worker = threading.Thread(target=run_forever, args=(stop,), name="worker", daemon=True)
         worker.start()
     yield
@@ -46,7 +51,15 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="AI Video Assistant", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["GET", "POST"],
+app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins,
+                   allow_methods=["GET", "POST", "DELETE"],
                    allow_headers=["*"])
 app.include_router(health.router)
-app.include_router(jobs.router)
+app.include_router(conversations.router)
+app.include_router(recordings.router)
+app.include_router(recording_uploads.router)
+app.include_router(link_imports.router)
+app.include_router(workspace_chat.router)
+app.include_router(learning.router)
+app.include_router(conversation_events.router)
+app.include_router(operations.router)

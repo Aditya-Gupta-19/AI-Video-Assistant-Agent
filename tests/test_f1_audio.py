@@ -4,12 +4,10 @@ import secrets
 import shutil
 
 import pytest
-from fastapi.testclient import TestClient
 
 from app.audio.stages import plan_chunks
 from app.config import settings
 from app.db import queue
-from app.main import app
 from app.worker.runner import STAGES, run_job
 from tests import media
 from tests.conftest import expire_lease
@@ -142,21 +140,3 @@ def test_resume_after_crash_rebuilds_wav(tmp_path):
     run_job(queue.claim(), stages)
     job = queue.get_job(job_id)
     assert job["state"] == "done" and result(job, "chunk")["chunks"]
-
-
-def test_upload_api_end_to_end(tmp_path):
-    data = media.tone(tmp_path / "a.wav").read_bytes()
-    with TestClient(app) as c:
-        job_id = c.post("/jobs/upload", content=data).json()["job_id"]
-        run_job(queue.claim(), AUDIO)
-        body = c.get(f"/jobs/{job_id}").json()
-    assert body["state"] == "done" and "chunk" in body["stages_done"]
-    assert queue.get_job(job_id)["content_hash"]
-
-
-def test_upload_over_limit_is_413_and_leaves_no_file(monkeypatch):
-    monkeypatch.setattr(settings, "max_upload_mb", 0)
-    with TestClient(app) as c:
-        r = c.post("/jobs/upload", content=b"x" * 10)
-        assert r.status_code == 413 and r.json()["detail"]["code"] == "too_large"
-    assert not settings.upload_dir.exists() or not list(settings.upload_dir.iterdir())
