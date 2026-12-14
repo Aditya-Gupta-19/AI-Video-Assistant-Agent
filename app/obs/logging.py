@@ -29,5 +29,5 @@ def setup_logging(level: int = logging.INFO) -> None:
     root.setLevel(level)
     # Chatty libraries: fontTools alone writes thousands of INFO lines while a PDF is built, which is both
     # noise and (it is pure Python) enough CPU to slow every request.
-    for noisy in ("fontTools", "weasyprint", "matplotlib", "PIL", "httpx", "httpcore", "urllib3", "yt_dlp"):
+    for noisy in ("PIL", "httpx", "httpcore", "urllib3"):
         logging.getLogger(noisy).setLevel(logging.WARNING)

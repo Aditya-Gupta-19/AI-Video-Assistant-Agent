@@ -77,12 +77,16 @@ def gemini(system: str, user: str, schema: dict) -> str:
 _ollama_lock = threading.Lock()  # a CPU model answers one prompt at a time; parallel calls just queue
 
 
-def ollama(system: str, user: str, schema: dict) -> str:
-    with _ollama_lock:
-        body = _post(f"{settings.ollama_url}/api/chat", timeout=900, json={
+def ollama(system: str, user: str, schema: dict, *, interactive: bool = False) -> str:
+    if not _ollama_lock.acquire(blocking=not interactive):
+        raise ProviderError("ollama: busy")
+    try:
+        body = _post(f"{settings.ollama_url}/api/chat", timeout=25 if interactive else 900, json={
             "model": settings.ollama_model, "stream": False, "format": schema,
             "options": {"temperature": 0, "num_ctx": 8192},  # default 2048 would silently cut the prompt
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
+    finally:
+        _ollama_lock.release()
     try:
         return body["message"]["content"]
     except (KeyError, TypeError) as e:

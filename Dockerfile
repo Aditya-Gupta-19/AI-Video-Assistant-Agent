@@ -6,7 +6,7 @@
 
 FROM python:3.12-slim AS deps
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ffmpeg graphviz libpango-1.0-0 libpangoft2-1.0-0 fonts-dejavu-core \
+        ffmpeg fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /usr/local/bin/uv
 WORKDIR /app
@@ -30,11 +30,9 @@ FROM deps AS base
 COPY app ./app
 COPY migrations ./migrations
 
-# Tests run in Linux because WeasyPrint and Graphviz are awkward on Windows:  docker build --target test .
 FROM base AS test
 RUN uv sync --frozen --no-install-project
 COPY tests ./tests
-COPY ui ./ui
 
 FROM base AS prod
 # Render injects PORT (default 10000) and routes to it; locally it stays 8000.

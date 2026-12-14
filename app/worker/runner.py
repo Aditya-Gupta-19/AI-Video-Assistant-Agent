@@ -3,6 +3,7 @@
 A stage is `fn(ctx) -> dict`. Its return value is saved to stage_results before the next stage
 starts; on resume, stages with a saved result are skipped."""
 import logging
+import math
 import shutil
 import time
 from collections.abc import Callable
@@ -11,15 +12,16 @@ from pathlib import Path
 
 from app.audio import stages as audio
 from app.config import settings
-from app.db import queue
-from app.errors import PipelineError
+from app.db import media_usage, queue
+from app.errors import ErrorCode, PipelineError
 from app.llm.privacy import private_var
 from app.obs.logging import job_id_var
 from app.qa import stages as qa
-from app.report import stages as rep
+from app.report import topics
 from app.report import verify as ver
 from app.summarize import stages as summ
 from app.transcribe import stages as stt
+from app.worker import recording
 
 log = logging.getLogger(__name__)
 
@@ -47,13 +49,41 @@ STAGES: list[Stage] = [
     ("reduce", summ.reduce_stage),
     ("index", qa.index_stage),
     ("verify", ver.verify_stage),
-    ("report", rep.report_stage),
 ]
-READY_AFTER = "verify"  # the user can read the summary and ask questions from here; the report files follow
+def _workspace_preview(ctx: JobCtx) -> dict:
+    return recording.preview(ctx) or {}
+
+
+def _workspace_media_budget(ctx: JobCtx) -> dict:
+    seconds = max(1, math.ceil(ctx.results["normalize"]["seconds"]))
+    outcome = media_usage.admit(ctx.job["id"], seconds)
+    if outcome == "limited":
+        raise PipelineError(ErrorCode.MEDIA_ALLOWANCE)
+    if outcome == "missing":
+        raise PipelineError(ErrorCode.INTERNAL, "workspace recording is unavailable")
+    return {"seconds": seconds}
+
+
+def _stages_for(job: dict) -> list[Stage]:
+    params = job["params"]
+    if params.get("caption_id"):
+        return [("merge", recording.caption_evidence), *STAGES[7:], ("workspace_topics", topics.build)]
+    mode = params.get("workspace_mode")
+    budget = ("workspace_media_budget", _workspace_media_budget)
+    if mode in {"report", "chat", "teach", "interview"}:
+        preview = ("workspace_preview", _workspace_preview)
+        if settings.workspace_monthly_media_seconds:
+            start = [*STAGES[:4], budget, preview]
+        else:
+            start = [*STAGES[:2], preview, *STAGES[2:4], budget]
+        if mode == "report":
+            return [*start, *STAGES[4:], ("workspace_topics", topics.build)]
+        return [*start, *STAGES[4:7], next(stage for stage in STAGES if stage[0] == "index")]
+    raise ValueError("Missing or unknown workspace mode")
 
 
 def run_job(job: dict, stages: list[Stage] | None = None) -> None:
-    stages = STAGES if stages is None else stages
+    stages = _stages_for(job) if stages is None else stages
     job_id = job["id"]
     token = job_id_var.set(job_id)
     private = private_var.set(bool(job["params"].get("private")))
@@ -75,8 +105,6 @@ def run_job(job: dict, stages: list[Stage] | None = None) -> None:
             payload = fn(ctx)
             queue.save_result(job_id, name, payload)
             ctx.results[name] = payload
-            if name == READY_AFTER:
-                queue.mark_ready(job_id)
             log.info("stage done", extra={"extra_fields": {"stage": name, "secs": round(time.monotonic() - t0, 3)}})
         queue.finish(job_id, partial=ctx.partial)
         audio.drop_source(job, ctx.results)

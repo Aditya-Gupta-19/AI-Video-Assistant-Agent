@@ -1,6 +1,4 @@
-"""Stage 10 (index) and question answering. Retrieval is hybrid (local embeddings + Postgres full-text,
-merged by reciprocal rank fusion); an answer is only returned with quotes that really occur in the
-retrieved transcript, otherwise the video is reported as not covering the question."""
+"""Index timed passages and retrieve evidence for report verification."""
 from __future__ import annotations
 
 import re
@@ -8,13 +6,9 @@ import threading
 from typing import TYPE_CHECKING
 
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel
 
 from app.config import settings
-from app.db import queue
 from app.db.pool import get_pool
-from app.llm.router import router
-from app.summarize.stages import SAFETY, Item, _safe, ground
 
 if TYPE_CHECKING:
     from app.worker.runner import JobCtx
@@ -22,9 +16,6 @@ if TYPE_CHECKING:
 PASSAGE_WORDS = 70
 TOP_EACH = 8  # candidates from each retriever
 TOP_K = 6  # passages shown to the model
-NOT_COVERED = ("This isn't explained in the video. Do you need outside help with it? I can only answer from what "
-               "the speaker says, so for anything beyond that, try a general search or assistant.")
-
 _model = None
 _lock = threading.Lock()
 
@@ -107,45 +98,7 @@ def retrieve(job_id: str, question: str, k: int = TOP_K) -> list[dict]:
         ).fetchall()
 
 
-class Answer(BaseModel):
-    answerable: bool  # false when the passages do not contain the answer
-    answer: str
-    quotes: list[str]  # copied exactly from the passages, each supporting the answer
-
-
-ASK_SYSTEM = f"""You answer a question about a video using ONLY the transcript passages provided; each line starts
-with its time in seconds in [brackets]. If the passages do not contain the answer, set answerable to false.
-Otherwise answer briefly and put in `quotes` one to three short phrases copied EXACTLY, word for word, from the
-passages that support your answer. Do not use outside knowledge. {SAFETY}"""
-
-
-def answer(job_id: str, question: str) -> dict:
-    rows = retrieve(job_id, question)
-    segs = {s["start"]: s for r in rows for s in r["segs"]}  # passages overlap by a segment: dedupe by start
-    ordered = [segs[k] for k in sorted(segs)]
-    if not ordered:
-        return {"answer": NOT_COVERED, "supported": False, "sources": []}
-    body = "\n".join(f"[{int(s['start'])}] {_safe(s['text'])}" for s in ordered)
-    out = router.complete(Answer, ASK_SYSTEM, f"<transcript>\n{body}\n</transcript>\n\nQuestion: {_safe(question)}",
-                          task="ask")
-    sources = ground([Item(text=out.answer, quote=q) for q in out.quotes], ordered)
-    if not out.answerable or not sources:  # a claim with no verifiable quote is not an answer
-        return {"answer": NOT_COVERED, "supported": False, "sources": []}
-    return {
-        "answer": out.answer.strip(),
-        "supported": True,
-        "sources": [{"t": s["t"], "quote": s["quote"]} for s in sources],
-    }
-
-
 def checked_brief(brief: dict, verify: dict | None) -> dict:
     """The brief as the user sees it: key points the verify stage judged unsupported are left out."""
     bad = {p["text"] for p in (verify or {}).get("key_points", []) if p.get("verdict") == "unsupported"}
     return {**brief, "key_points": [k for k in brief.get("key_points", []) if k not in bad]} if bad else brief
-
-
-def result(job_id: str) -> dict:
-    merged = queue.get_result(job_id, "merge") or {}
-    verify = queue.get_result(job_id, "verify")
-    return {"brief": checked_brief(queue.get_result(job_id, "reduce"), verify), "verify": verify,
-            "transcript": merged.get("segments", [])}

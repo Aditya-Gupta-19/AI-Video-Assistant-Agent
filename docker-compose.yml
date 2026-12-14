@@ -1,13 +1,13 @@
-# Whole app on one machine:  docker compose up --build        (then open http://localhost:8501)
+# Local API + PostgreSQL. Start React separately from web/.
 services:
   db:
-    image: pgvector/pgvector:pg16  # Postgres with the pgvector extension: the job queue, transcripts and vectors
+    image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: vidassist
       POSTGRES_PASSWORD: vidassist
       POSTGRES_DB: vidassist
     ports:
-      - "5433:5432"  # 5433 on the host: 5432 is often taken by a local Postgres. Containers use db:5432.
+      - "127.0.0.1:5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -18,48 +18,20 @@ services:
 
   api:
     build: {context: ., target: prod}
+    env_file: .env
     environment:
       DATABASE_URL: postgresql://vidassist:vidassist@db:5432/vidassist
-      # Local language model. Default: the Ollama already running on your computer.
-      # No Ollama on the host? Start the bundled one (docker compose --profile ollama up) and set
-      # OLLAMA_URL=http://ollama:11434 in .env.
       OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2}
-      # Optional free hosted providers. Empty = not used, everything stays on local models.
-      GROQ_API_KEY: ${GROQ_API_KEY:-}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
-      CLIENT_SALT: ${CLIENT_SALT:-change-me}
-      CORS_ORIGINS: '["http://localhost:8501"]'
+      WORKSPACE_LOCAL_UPLOADS: "true"
     extra_hosts:
-      - "host.docker.internal:host-gateway"  # makes host.docker.internal work on Linux too
+      - "host.docker.internal:host-gateway"
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
-      - appdata:/data  # uploads and scratch files
+      - appdata:/data
     depends_on:
       db: {condition: service_healthy}
-    restart: unless-stopped
-
-  ui:
-    build: ./ui
-    environment:
-      API_URL: http://api:8000  # container-to-container address
-    ports:
-      - "8501:8501"
-    depends_on:
-      api: {condition: service_healthy}
-    restart: unless-stopped
-
-  ollama:  # optional: only started with  --profile ollama
-    image: ollama/ollama:latest
-    profiles: ["ollama"]
-    ports:
-      - "11434:11434"
-    volumes:
-      - ollama:/root/.ollama
 
 volumes:
   pgdata:
   appdata:
-  ollama:

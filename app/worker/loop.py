@@ -22,7 +22,7 @@ def run_forever(stop: threading.Event | None = None) -> None:
             if time.monotonic() >= next_sweep:
                 janitor.sweep()
                 next_sweep = time.monotonic() + settings.janitor_minutes * 60
-            job = queue.claim()
+            job = queue.claim(workspace_only=True)
             if job is None:
                 stop.wait(settings.poll_seconds)
                 continue
